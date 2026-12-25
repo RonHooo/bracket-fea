@@ -11,6 +11,9 @@ The selected design is then released as a parametric CAD model with an assembly,
 drawings, a CAD -> FEA round trip, a tolerance study and bolted-joint checks (FreeCAD, scripted in
 Python; see [CAD design package](#cad-design-package-freecad)).
 
+A probabilistic check of the released design (input scatter -> failure probability, Sobol
+sensitivity) is in [Fatigue reliability](#fatigue-reliability-of-the-released-design).
+
 The dataset produced by the design study is also used to train a graph neural network surrogate
 in the companion repository [`gnn-fea-surrogate`](https://github.com/RonHooo/gnn-fea-surrogate).
 
@@ -170,6 +173,153 @@ assembly constraints, the GD&T frames are drawn as SVG symbols (TechDraw has no 
 object), and the joints are hand calculations, not FE contact models. The fatigue S-N curve uses the
 hot-rolled surface factor (k_a = 0.81); the machined part would have k_a = 0.93, so this is conservative.
 
+## Fatigue reliability of the released design
+
+The checks above use one number for every input. Life scales with the PSD level to the power -3.8 and
+with stress to the power -7.65, so I asked how likely the released bracket is to miss the 1000 h
+requirement when the inputs scatter. The questions and my predictions were committed before any run
+([`docs/reliability_predictions.md`](docs/reliability_predictions.md)).
+
+**Input scatter.** All distributions were fixed before running.
+
+| Input | Distribution | Source |
+|---|---|---|
+| Modal damping | lognormal, median 0.02, COV 0.30 | assumption (no test data) |
+| PSD level | lognormal factor, sigma 1.5 dB | assumption: the +/-3 dB control tolerance of MIL-STD-810H Method 514 (below 500 Hz) taken as +/-2 sigma |
+| Fatigue strength (S-N curve shifted in stress, same slope) | lognormal factor, COV 0.177 | Shigley stochastic method: fatigue ratio COV 0.138, hot-rolled surface factor COV 0.110 (Table 6-10) |
+| Miner sum at failure | lognormal, median 1, COV 0.30 | Wirsching (1984) |
+| Model error on life (mesh) | lognormal factor, median 0.85, sigma_ln 0.15 | fine-mesh vs design-mesh life in this repo: +0.6 %, -11 %, -20 %, -26 % |
+| t_b, t_w, d_h, r_f | normal, drawing tolerance = 3 sigma | same as `cad/tolerance_study.py` |
+| Component mass | normal, 2 kg, sigma 0.05 kg | assumption |
+
+The 0.110 value was checked against the table. The 0.138 and the Wirsching values are quoted from
+memory and still have to be checked against the originals. Most of this scatter is lack of knowledge
+(nobody measured the damping), not part-to-part variation, so the result is a probability under these
+assumptions and not a predicted failure rate of a batch.
+
+**Method** (`bracketfea/reliability.py`, `studies/reliability_fe.py`, `studies/reliability.py`).
+
+1. Geometry and component mass need a new FE solve: 48 Latin hypercube runs inside nominal +/- 4 sigma,
+   plus 12 random held-out runs and the nominal run.
+2. Damping needs only a new modal superposition, so every FE run is post-processed at 9 damping
+   ratios from 0.005 to 0.08 (and 2 more off the grid for testing).
+3. Each run stores the spectral moments m0, m1, m2, m4 of the von Mises PSD at the hot spot for each
+   axis. A response surface maps (geometry, mass, ln damping) to the log moments. Dirlik's damage is
+   then a closed-form function of the moments and the S-N curve, so PSD level, strength, Miner sum
+   and model error cost nothing.
+4. Monte Carlo with 10^6 samples, Sobol indices of ln(life) (Saltelli/Jansen estimators), Wilson
+   interval for the failure probability.
+
+125 FE runs for five designs took 51 min of wall time, one solve at a time (median 17 s per run; some
+runs were slower because the machine was busy). The 12 runs of the direct check took 2.6 min. The
+Monte Carlo part takes 35 s.
+
+**Response surface vs FE it has not seen** (`results/reliability/surface_validation.csv`). On the 12
+held-out runs (132 life values with the damping grid) the RMS error in life is 4.1 % with a linear
+surface, 4.5 % with the two quadratic ones, and the largest error is 9.6 %. I used the linear one. This is
+the size of the mesh noise found in the tolerance study, so more terms only fit noise. The failure
+probability is 37.9 %, 38.1 % and 38.1 % with the three surfaces.
+
+![surface](results/reliability/surface_validation.png)
+
+### Result for the released design (BRK-001)
+
+| | |
+|---|---|
+| Deterministic life (design mesh) | 2,298 h, passes |
+| Median life with scatter | 1,989 h |
+| 5 % to 95 % of life | 51 h to 77,400 h |
+| **P(life < 1000 h)** | **37.9 %** (95 % interval 37.8-38.0 %, 10^6 samples) |
+| P(f1 < 100 Hz) | 0 of 10^6 samples |
+
+So the deterministic "pass" is weak. The median is only 2 times the requirement, and the scatter of
+ln(life) is 2.23, which is a factor of 9 for one standard deviation.
+
+![life](results/reliability/life_distribution.png)
+
+**What drives it** (Sobol total index of ln(life), `results/reliability/sobol.csv`):
+
+| Input | Share of variance |
+|---|---|
+| fatigue strength (S-N) | 36.4 % |
+| PSD level | 35.2 % |
+| damping | 25.7 % |
+| Miner sum | 1.7 % |
+| model error (mesh) | 0.5 % |
+| component mass | 0.3 % |
+| t_w, r_f, t_b, d_h together | 0.15 % |
+
+First-order and total indices agree to three digits and the first-order indices sum to 1.000, so
+there is no interaction to speak of. The machining tolerances do not matter here: with only
+tolerances and mass varied, 0 of 200,000 samples fail, which agrees with the tolerance study. The
+risk is in the damping, the vibration level and the S-N curve. A damping measurement and fatigue tests
+of the material would reduce it; tighter tolerances would not.
+
+![sobol](results/reliability/sensitivity_convergence.png)
+
+**How much the answer depends on my assumptions** (`results/reliability/what_if.csv`, 200,000 samples):
+
+| Case | P(life < 1000 h) |
+|---|---|
+| base case | 37.9 % |
+| S-N scatter only in the endurance limit (curve pivots at 10^3 cycles) | 40.6 % |
+| damping COV 0.15 / 0.50 | 36.6 % / 39.7 % |
+| PSD sigma 0.75 dB / 3 dB | 36.1 % / 41.6 % |
+| strength COV 0.10 | 36.2 % |
+| no mesh bias (model median 1.0) | 35.2 % |
+| damping median 0.03 instead of 0.02 | 15.7 % |
+
+The width of the distributions hardly matters, because the median is so close to the requirement.
+The median matters: 3 % damping instead of 2 % cuts the failure probability by more than half.
+
+**Margin needed** (base case). For P(life < 1000 h) = 10 % the life has to go up 8.7 times (stress
+down to 0.75). For 1 % it is 88 times (stress down to 0.56, or a median life of about 175,000 h). In
+terms of the environment, the present bracket reaches 1 % at 0.0062 g²/Hz instead of 0.02 g²/Hz.
+
+### Released design vs the next-lightest feasible DOE designs
+
+Same random numbers for all designs. The four DOE designs have 12 training and 3 held-out FE runs
+each (linear surface, held-out RMS error 3.9-9.2 % in life).
+
+| Design | Mass (kg) | Deterministic life (h) | f1 (Hz) | P(life < 1000 h) | P(f1 < 100 Hz) | P(either) |
+|---|---|---|---|---|---|---|
+| BRK-001 (released) | 0.884 | 2,298 | 107.9 | 37.9 % | 0 | 37.9 % |
+| DOE-385 | 0.894 | 3,855 | 108.8 | 29.3 % | 0 | 29.3 % |
+| DOE-4 | 0.909 | 5,104 | 102.8 | 25.4 % | 2.9 % | 27.4 % |
+| DOE-288 | 0.925 | 2,954 | 100.7 | 32.9 % | 30.8 % | 52.8 % |
+| DOE-43 | 0.927 | 1,873 | 106.4 | 40.1 % | 0.001 % | 40.1 % |
+
+The ranking changes. The lightest design is fourth of five on fatigue reliability. DOE-385 costs
+10 g (1.1 %) more and has 8.5 points less failure probability. DOE-288 passes the deterministic f1
+check by 0.7 Hz and misses it in 31 % of the samples, mostly because of the assumed scatter of the
+component mass. The differences between designs are much larger than the sampling error (under
+0.04 points with paired samples) and than the response-surface error (4 % in life moves the
+probability by about 0.7 points). None of the designs is reliable in absolute terms: the best one
+still misses 1000 h in one case out of four.
+
+### Checks
+
+| Check | Reference | Result |
+|---|---|---|
+| Life vs damping exponent, FE at 9 damping ratios | single mode on a flat PSD: m/2 = 3.83 | 3.85 (local slope 3.83-3.88) |
+| Fresh FE runs at 12 Monte Carlo samples of all inputs, original code path (numerical Dirlik) | response surface + closed form | RMS 4.5 %, largest 8.3 % in life, over lives from 336 h to 170,000 h; same side of 1000 h in 12 of 12 |
+| First-order (lognormal) estimate from the gradient at the median point | Monte Carlo 37.9 % | 37.8 % |
+| Closed-form Dirlik from the stored moments | numerical integral in `fatigue.py`, 4,125 FE rows | within 1.8 % |
+| Spread of the estimate over 20 seeds at 10^4 samples | binomial standard error 0.49 points | 0.48 points |
+| Bootstrap of the 49 training FE runs (200 resamples) | | standard deviation of the probability 0.08 points |
+
+**Predictions vs results.** The failure probability (predicted 35-40 %), the order of the inputs and
+the order of the designs by fatigue came out as predicted. Two things did not. I expected the damping
+exponent slightly below 3.83 and it is slightly above. And I did not expect the frequency requirement
+to matter for the ranking, but it does once the component mass scatters. Details are at the end of
+[`docs/reliability_predictions.md`](docs/reliability_predictions.md).
+
+**Limits of this study.** The input distributions are mostly assumptions and the result follows from
+them. Life below the endurance limit comes from extending the S-N line, which is conservative and
+is also where the hot spot operates (RMS stress about 25 MPa). Young's modulus, the PSD shape, bolt
+preload and the support stiffness are not varied. All FE runs use the design-study mesh, and the mesh
+error is only represented by the model-error factor.
+
 ## Reproduce
 
 ```bash
@@ -187,6 +337,8 @@ PYTHONPATH=. .venv/bin/python studies/optimize.py              # DOE analysis, p
 PYTHONPATH=. .venv/bin/python studies/gusset_detail.py
 PYTHONPATH=. .venv/bin/python studies/exclusion_sensitivity.py
 PYTHONPATH=. .venv/bin/python studies/design_report.py --name baseline
+PYTHONPATH=. .venv/bin/python studies/reliability_fe.py --threads 2   # 125 FE runs, one at a time
+PYTHONPATH=. .venv/bin/python studies/reliability.py --direct-check 12
 # CAD package (FreeCAD 1.1: cad/fc.sh runs its headless Python, cad/fc_gui.sh the GUI for TechDraw)
 cad/fc.sh cad/build_part.py
 .venv/bin/python cad/check_geometry.py
