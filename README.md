@@ -187,13 +187,15 @@ requirement when the inputs scatter. The questions and my predictions were commi
 | Modal damping | lognormal, median 0.02, COV 0.30 | assumption (no test data) |
 | PSD level | lognormal factor, sigma 1.5 dB | assumption: the +/-3 dB control tolerance of MIL-STD-810H Method 514 (below 500 Hz) taken as +/-2 sigma |
 | Fatigue strength (S-N curve shifted in stress, same slope) | lognormal factor, COV 0.177 | Shigley stochastic method: fatigue ratio COV 0.138, hot-rolled surface factor COV 0.110 (Table 6-10) |
-| Miner sum at failure | lognormal, median 1, COV 0.30 | Wirsching (1984) |
+| Miner sum at failure | lognormal, median 1, COV 0.30 | Wirsching (1984), J. Struct. Eng. 110(10), as quoted in later papers |
 | Model error on life (mesh) | lognormal factor, median 0.85, sigma_ln 0.15 | fine-mesh vs design-mesh life in this repo: +0.6 %, -11 %, -20 %, -26 % |
 | t_b, t_w, d_h, r_f | normal, drawing tolerance = 3 sigma | same as `cad/tolerance_study.py` |
 | Component mass | normal, 2 kg, sigma 0.05 kg | assumption |
 
-The 0.110 value was checked against the table. The 0.138 and the Wirsching values are quoted from
-memory and still have to be checked against the originals. Most of this scatter is lack of knowledge
+The 0.110 and 0.138 values were checked against Shigley's text (the 0.138 comes from the endurance
+limit fit S'e = 0.506 S_ut LN(1, 0.138), from Mischke 1987). For the Miner sum I could not read
+Wirsching's 1984 paper itself; later papers that cite it give the same lognormal with median 1.0 and
+COV 0.30. Most of this scatter is lack of knowledge
 (nobody measured the damping), not part-to-part variation, so the result is a probability under these
 assumptions and not a predicted failure rate of a batch.
 
