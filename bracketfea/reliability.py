@@ -43,10 +43,14 @@ def dirlik_life_hours(m0, m1, m2, m4, a, b):
     xm = (m1 / m0) * np.sqrt(m2 / m4)
     g = m2 / np.sqrt(m0 * m4)
     D1 = 2 * (xm - g ** 2) / (1 + g ** 2)
+    # D1 -> 0 is the narrow-band limit. Moments from a response surface can give a slightly negative
+    # D1 there (2 of 1e6 samples, damping near 0.005); the exponential term is then dropped.
+    ok = D1 > 0
+    D1 = np.where(ok, D1, 0.0)
     R = (g - xm - D1 ** 2) / (1 - g - D1 + D1 ** 2)
     D2 = (1 - g - D1 + D1 ** 2) / (1 - R)
     D3 = 1 - D1 - D2
-    Q = 1.25 * (g - D3 - D2 * R) / D1
+    Q = np.where(ok, 1.25 * (g - D3 - D2 * R) / np.where(ok, D1, 1.0), 1.0)
     ez = (D1 * Q ** m * np.exp(gammaln(1 + m))
           + 2 ** (m / 2) * np.exp(gammaln(1 + m / 2)) * (D2 * np.abs(R) ** m + D3))
     peak_rate = np.sqrt(m4 / m2)
@@ -61,8 +65,9 @@ def sn_parallel(sn: fat.SNCurve, x_s):
 
 def sn_pivot(S_ut: float, ka: float, kb: float, x_s, f: float = 0.9):
     """Shigley curve with only the endurance limit scaled by x_s; the point f S_ut at 1e3 cycles stays.
-    The slope changes, so the scatter grows with the number of cycles. Returns (a, b)."""
-    S_e = ka * kb * 0.5 * S_ut * np.asarray(x_s, dtype=float)
+    The slope changes, so the scatter grows with the number of cycles. Returns (a, b).
+    S_e is capped at 0.9 f S_ut so that the curve keeps a negative slope for extreme samples."""
+    S_e = np.minimum(ka * kb * 0.5 * S_ut * np.asarray(x_s, dtype=float), 0.9 * f * S_ut)
     return (f * S_ut) ** 2 / S_e, -np.log10(f * S_ut / S_e) / 3.0
 
 

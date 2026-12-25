@@ -27,7 +27,7 @@ BOX_SIGMA = 4.0                               # sampled box = nominal +/- 4 sigm
 # released design and the next-lightest feasible DOE designs (results/optimization/lightest_feasible.csv)
 DOE_IDS = (385, 4, 288, 43)
 N_RUNS = {"BRK-001": (48, 12)}                # (training, held-out); other designs use the default
-N_DEFAULT = (28, 7)
+N_DEFAULT = (12, 3)
 
 
 def designs() -> dict:
@@ -62,7 +62,8 @@ def plan(name: str, nominal: dict, inp: Inputs) -> pd.DataFrame:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--threads", type=int, default=2)
-    ap.add_argument("--only", nargs="*")
+    ap.add_argument("--only", nargs="*", help="design names")
+    ap.add_argument("--split", nargs="*", help="run only these splits (nominal, train, test)")
     args = ap.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
     path = OUT / "fe_runs.csv"
@@ -81,7 +82,7 @@ def main():
             # two extra damping ratios per run, off the grid, to test the fit in the damping direction
             z_off = np.clip(inp.zeta_median * np.exp(Inputs._sln(inp.zeta_cov) * rng.normal(size=2)),
                             ZETA_GRID[0], ZETA_GRID[-1])
-            if (name, row.run) in done:
+            if (name, row.run) in done or (args.split and row.split not in args.split):
                 continue
             t0 = time.perf_counter()
             prm = dict(nominal, **{k: float(row[k]) for k in GEOM if k in row.index})

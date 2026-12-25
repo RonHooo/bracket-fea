@@ -85,3 +85,14 @@ def test_inputs_transform_medians_and_order():
     u = np.full((1, 9), 0.5)
     u[0, 5] = norm.cdf(2.0)                       # PSD level at +2 sigma = +3 dB
     assert inp.transform(u, nominal, xn)["psd"][0] == pytest.approx(10 ** 0.3)
+
+
+def test_dirlik_closed_form_narrow_band_limit():
+    """D1 <= 0 (possible for moments from a response surface): finite life, close to the narrow-band formula."""
+    sn = fat.SNCurve.shigley(380.0, 0.81, 0.9)
+    f = np.linspace(99.5, 100.5, 2001)
+    S = 500.0 * np.exp(-0.5 * ((f - 100) / 0.05) ** 2)
+    m = fat.spectral_moments(f, S)
+    life_nb = fat.life_hours(fat.damage_narrowband(f, S, sn, fat.HOUR))
+    life = rel.dirlik_life_hours(m[0], m[1] * (1 - 1e-6), m[2], m[4], sn.a, sn.b)   # pushes D1 below zero
+    assert np.isfinite(life) and float(life) == pytest.approx(life_nb, rel=0.02)
